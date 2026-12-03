@@ -82,3 +82,11 @@ After pushing the tag, verify the complete workflow:
 6. Verify that the production website shows the new release and that its download link resolves to the new GitHub Release asset.
 
 A GitHub Release can already exist even if a later appcast publication or website deployment step fails. Verify all jobs and the in-app update path before considering the release complete.
+
+## Resuming a Partial Release
+
+Check which publication steps succeeded and continue with the same tag. Keep the existing release ZIP so the Sparkle signature matches the download.
+
+1. **GitHub Release exists and the appcast is missing from `main`.** Review and squash-merge the existing release-metadata pull request if one was opened. If only the `release/<tag>-metadata` branch exists, open the pull request from that branch. If neither exists, use the published ZIP to regenerate the appcast with [`generate-appcast.sh`](../.github/scripts/generate-appcast.sh) from the tagged checkout and the usual Sparkle signing key. Open a pull request with the generated `appcast.xml`. Verify that its build number is greater than the published build before merging.
+2. **The appcast is published and the website deployment failed.** If only **Deploy website** failed, rerun that job. If you published the appcast manually after a **Release** job failure, deploy the tagged checkout to Vercel Production using the [deployment steps in the workflow](../.github/workflows/release.yml).
+3. **Verify the release** using the checklist above. A full rerun attempts to create the existing GitHub Release again and the build check rejects any version already advertised by the appcast.

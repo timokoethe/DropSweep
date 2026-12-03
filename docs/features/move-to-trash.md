@@ -23,6 +23,7 @@ As a user, I want to move the selected Downloads items to the Trash so that I ca
 - New top-level items found after confirmation opens are not added to that cleanup. Missing or replaced items from the snapshot are reported as failures; replacements are not moved.
 - Only selected items directly inside the Downloads folder are moved to the Trash.
 - Hidden contents inside a listed folder move with that folder.
+- Symbolic links inside a listed folder move with the folder. DropSweep leaves their targets at their existing locations unless those targets are themselves among the items being moved or inside one of those items.
 - Contents with temporary download extensions inside a listed folder also move with that folder; the [scan exclusions](downloads-scanning.md#limitations) apply only to entries directly inside Downloads.
 - Partial failures report how many items could not be moved and identify up to three of them.
 
