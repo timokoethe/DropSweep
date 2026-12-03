@@ -37,7 +37,7 @@ See what has piled up in Downloads, choose the categories to clear, and move you
 | **Clutter, grouped** | [Installers, archives, PDFs, screenshots, images, folders, and other files](docs/features/download-categories.md), with item counts and sizes. |
 | **Your selection, remembered** | [Choose categories with checkboxes or Select All / Deselect All](docs/features/category-selection.md). Your choices are saved across app restarts. |
 | **Find the largest clutter** | [Sort categories by size in either direction](docs/features/category-sorting.md), or keep the default category order. Your sort choice is saved too. |
-| **Recoverable cleanup** | [Confirm before moving selected items to the macOS Trash](docs/features/move-to-trash.md), where they remain recoverable until you empty it. |
+| **Recoverable cleanup** | [Confirm before moving selected items to the macOS Trash](docs/features/move-to-trash.md). You can restore items while they are still in the Trash. |
 | **Ready when you are** | Optional [launch at login](docs/features/launch-at-login.md) and built-in [update checks](docs/features/app-updates.md). |
 
 ## Get started
@@ -54,7 +54,7 @@ Open DropSweep from the menu bar to review your Downloads. Use the category chec
 
 DropSweep [scans your Downloads folder locally](docs/features/downloads-scanning.md) and does not upload file names or contents. Network access is only used to check for and download app updates through Sparkle.
 
-Cleanup is limited to selected items in Downloads. Hidden items directly in Downloads and entries ending in `.crdownload`, `.download`, `.part`, `.partial`, `.opdownload`, or `.filepart` are skipped, case-insensitively. This filename filter does not detect every active download. A selected folder moves with all its contents, including hidden files and incomplete downloads. See [scanning behavior and limitations](docs/features/downloads-scanning.md).
+Cleanup is limited to selected items in Downloads. Hidden items and symbolic links directly in Downloads are skipped, as are entries ending in `.crdownload`, `.download`, `.part`, `.partial`, `.opdownload`, or `.filepart` (case-insensitive). This filename filter does not detect every active download. A selected folder moves with all its contents, including hidden files and incomplete downloads. See [scanning behavior and limitations](docs/features/downloads-scanning.md).
 
 ## Development
 
@@ -75,8 +75,6 @@ For signed builds, follow the [local signing setup](CONTRIBUTING.md#getting-star
 ```sh
 xcodebuild -project DropSweep.xcodeproj -scheme DropSweep CODE_SIGNING_ALLOWED=NO build
 ```
-
-See the [implementation reference](https://itstimo.me/projects/dropsweep) for more project context.
 
 Run the native Swift Testing suites with **Product → Test** (`⌘U`) in Xcode, or:
 

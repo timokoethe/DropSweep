@@ -19,10 +19,10 @@ As a user, I want DropSweep to scan my Downloads folder so that I can see what c
 
 - The Downloads folder is scanned whenever the menu opens, including the first opening after launch. Initializing the app does not start a scan.
 - During cleanup, opening the menu or requesting a manual refresh does not start a competing scan. Cleanup refreshes the results when it finishes.
-- Files and folders directly inside Downloads are included unless excluded by the rules below.
-- Hidden items at the Downloads root are skipped.
+- Regular files and folders directly inside Downloads are included unless excluded by the rules below.
+- Hidden items and symbolic links at the Downloads root are skipped. Folder sizes include nested regular files, including hidden ones, and exclude symbolic links and their targets.
 - Files and folders directly inside Downloads with `.crdownload`, `.download`, `.part`, `.partial`, `.opdownload`, or `.filepart` extensions are skipped, case-insensitively. These entries do not contribute to counts, sizes, categories, or the cleanup list, regardless of whether a download is still active.
-- Once an entry is renamed to a visible filename without an excluded extension, it is included on the next scan.
+- Once an otherwise eligible entry is renamed to a visible filename without an excluded extension, it is included on the next scan.
 - A scan failure is shown in the menu.
 - If an item’s metadata, size, or folder contents cannot be read, the scan is treated as failed. Partial counts and sizes are not shown as a complete result, and cleanup stays disabled until a successful scan.
 
