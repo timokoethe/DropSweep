@@ -20,6 +20,126 @@ nonisolated struct SweeperScanTests {
         #expect(result.totalSizeBytes == 0)
     }
 
+    @Test(arguments: ["vanishing.pdf", "Visible/vanishing.pdf"], [false, true])
+    func disappearingFileIsSkipped(path: String, whileReadingSize: Bool) async throws {
+        let fixture = try DownloadsFixture()
+        let vanishing = try fixture.file(path, bytes: 42)
+        try fixture.file("readable.pdf", bytes: 10)
+        let isNested = path.contains("/")
+        if isNested {
+            try fixture.file("Visible/remaining.txt", bytes: 7)
+        }
+
+        let sweeper = fixture.makeSweeper { url, keys in
+            if url.lastPathComponent == vanishing.lastPathComponent,
+               keys.contains(.totalFileSizeKey) == whileReadingSize {
+                try FileManager.default.removeItem(at: url)
+            }
+            return try url.resourceValues(forKeys: keys)
+        }
+        let result = await sweeper.scanDownloadsFolder()
+
+        #expect(!fixture.exists(vanishing))
+        #expect(result.scanErrorMessage == nil)
+        #expect(result[.pdf].count == 1)
+        #expect(result.items.count == (isNested ? 2 : 1))
+        #expect(result[.folder].sizeBytes == (isNested ? 7 : 0))
+        #expect(result.totalSizeBytes == (isNested ? 17 : 10))
+    }
+
+    @Test(arguments: [false, true])
+    func disappearingFolderIsSkippedUnlessItIsDownloads(removeDownloads: Bool) async throws {
+        let fixture = try DownloadsFixture()
+        let nested = try fixture.file("Visible/vanishing.pdf", bytes: 42)
+        try fixture.file("readable.pdf", bytes: 10)
+        let folder = removeDownloads ? fixture.downloads : nested.deletingLastPathComponent()
+
+        let sweeper = fixture.makeSweeper { url, keys in
+            if url.lastPathComponent == nested.lastPathComponent {
+                try FileManager.default.removeItem(at: folder)
+                return try URL(fileURLWithPath: url.path).resourceValues(forKeys: keys)
+            }
+            return try url.resourceValues(forKeys: keys)
+        }
+        let result = await sweeper.scanDownloadsFolder()
+
+        #expect(!fixture.exists(folder))
+        #expect((result.scanErrorMessage != nil) == removeDownloads)
+        #expect(result[.folder].count == 0)
+        #expect(result.items.count == (removeDownloads ? 0 : 1))
+        #expect(result.totalSizeBytes == (removeDownloads ? 0 : 10))
+    }
+
+    @Test func replacingVisibleFolderDuringScanSkipsItAndRecovers() async throws {
+        let fixture = try DownloadsFixture()
+        let folder = try fixture.folder("Visible")
+        try fixture.file("Visible/original.pdf", bytes: 42)
+        try fixture.file("remaining.pdf", bytes: 10)
+        let sweeper = fixture.makeSweeper { url, keys in
+            if url.lastPathComponent == "original.pdf", keys.contains(.totalFileSizeKey) {
+                try FileManager.default.moveItem(at: folder, to: fixture.root.appending(path: "OriginalVisible"))
+                try fixture.file("Visible/replacement.pdf", bytes: 7)
+            }
+            return try url.resourceValues(forKeys: keys)
+        }
+
+        let interrupted = await sweeper.scanDownloadsFolder()
+        #expect(interrupted.scanErrorMessage == nil)
+        #expect(interrupted.items.map { $0.url.lastPathComponent } == ["remaining.pdf"])
+        #expect(interrupted.totalSizeBytes == 10)
+
+        let recovered = await sweeper.scanDownloadsFolder()
+        #expect(recovered.scanErrorMessage == nil)
+        #expect(recovered[.folder].count == 1)
+        #expect(recovered[.folder].sizeBytes == 7)
+        #expect(recovered.totalSizeBytes == 17)
+    }
+
+    @Test func enumeratorContinuesWhenYieldedDirectoryDisappearsBeforeDescent() async throws {
+        let fixture = try DownloadsFixture()
+        let vanishing = try fixture.folder("Visible/Vanishing")
+        try fixture.file("Visible/Vanishing/original.pdf", bytes: 42)
+        try fixture.file("Visible/Remaining/file.pdf", bytes: 7)
+        let sweeper = fixture.makeSweeper { url, keys in
+            let values = try url.resourceValues(forKeys: keys)
+            if url.lastPathComponent == vanishing.lastPathComponent {
+                // The enumerator has yielded the directory and will descend on its next step.
+                try FileManager.default.removeItem(at: url)
+            }
+            return values
+        }
+
+        let result = await sweeper.scanDownloadsFolder()
+        #expect(!fixture.exists(vanishing))
+        #expect(result.scanErrorMessage == nil)
+        #expect(result.items.map { $0.url.lastPathComponent } == ["Visible"])
+        #expect(result[.folder].sizeBytes == 7)
+    }
+
+    @Test func replacingDownloadsDuringScanDiscardsSnapshotAndRecovers() async throws {
+        let fixture = try DownloadsFixture()
+        try fixture.file("original.pdf", bytes: 42)
+        let sweeper = fixture.makeSweeper { url, keys in
+            if url.lastPathComponent == "original.pdf", keys.contains(.totalFileSizeKey) {
+                let fileManager = FileManager.default
+                let originalDownloads = fixture.root.appending(path: "OriginalDownloads")
+                try fileManager.moveItem(at: fixture.downloads, to: originalDownloads)
+                try fixture.file("replacement.pdf", bytes: 7)
+            }
+            return try url.resourceValues(forKeys: keys)
+        }
+
+        let interrupted = await sweeper.scanDownloadsFolder()
+        #expect(interrupted.scanErrorMessage == "The Downloads folder changed during the scan. Try again.")
+        #expect(interrupted.items.isEmpty)
+        #expect(interrupted.totalSizeBytes == 0)
+
+        let recovered = await sweeper.scanDownloadsFolder()
+        #expect(recovered.scanErrorMessage == nil)
+        #expect(recovered.items.map { $0.url.lastPathComponent } == ["replacement.pdf"])
+        #expect(recovered.totalSizeBytes == 7)
+    }
+
     @Test(arguments: ["Unreadable", "Visible/Unreadable"])
     func unreadableFolderRejectsPartialScanAndRecovers(folderPath: String) async throws {
         let fixture = try DownloadsFixture()

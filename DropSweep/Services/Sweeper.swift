@@ -16,27 +16,35 @@ actor Sweeper: DownloadsSweeping {
     private let fileManager: FileManager
     private let downloadsURL: URL
     private let trashItem: @Sendable (URL) throws -> Void
+    private let readResourceValues: @Sendable (URL, Set<URLResourceKey>) throws -> URLResourceValues
     private var sizeCache: [URL: CachedSize] = [:]
 
     init() {
-        self.fileManager = .default
-        self.downloadsURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
-        self.trashItem = { url in
+        self.init(downloadsURL: FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!) { url in
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         }
     }
 
     // Require an explicit trash operation when supplying a directory so tests
     // cannot accidentally use the real macOS Trash.
-    init(downloadsURL: URL, trashItem: @escaping @Sendable (URL) throws -> Void) {
+    init(
+        downloadsURL: URL,
+        readResourceValues: @escaping @Sendable (URL, Set<URLResourceKey>) throws -> URLResourceValues = {
+            try $0.resourceValues(forKeys: $1)
+        },
+        trashItem: @escaping @Sendable (URL) throws -> Void
+    ) {
         self.fileManager = .default
         self.downloadsURL = downloadsURL
+        self.readResourceValues = readResourceValues
         self.trashItem = trashItem
     }
 
     func scanDownloadsFolder() -> DownloadsScanResult {
+        let identity: (device: UInt64, inode: UInt64)
         let items: [URL]
         do {
+            identity = try directoryIdentity(at: downloadsURL)
             items = try fileManager.contentsOfDirectory(
                 at: downloadsURL,
                 includingPropertiesForKeys: Self.resourceKeys,
@@ -50,7 +58,12 @@ actor Sweeper: DownloadsSweeping {
         }
 
         do {
-            return try scanItems(items)
+            let result = try scanItems(items)
+            guard try directoryIdentity(at: downloadsURL) == identity else {
+                sizeCache.removeAll()
+                return DownloadsScanResult(scanErrorMessage: "The Downloads folder changed during the scan. Try again.")
+            }
+            return result
         } catch {
             // Never present partial counts or sizes as a complete cleanup snapshot.
             sizeCache.removeAll()
@@ -58,6 +71,17 @@ actor Sweeper: DownloadsSweeping {
                 scanErrorMessage: "Could not read all Downloads items. Check access permissions and try again."
             )
         }
+    }
+
+    private func directoryIdentity(at url: URL) throws -> (device: UInt64, inode: UInt64) {
+        let path = url.resolvingSymlinksInPath().path
+        let attributes = try fileManager.attributesOfItem(atPath: path)
+        guard attributes[.type] as? FileAttributeType == .typeDirectory,
+              let device = attributes[.systemNumber] as? NSNumber,
+              let inode = attributes[.systemFileNumber] as? NSNumber else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return (device.uint64Value, inode.uint64Value)
     }
 
     private func scanItems(_ items: [URL]) throws -> DownloadsScanResult {
@@ -74,33 +98,59 @@ actor Sweeper: DownloadsSweeping {
                 continue
             }
 
-            let values = try item.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .fileResourceIdentifierKey])
-            let downloadsItem = DownloadsItem(
-                url: item,
-                fileResourceIdentifier: values.fileResourceIdentifier as? Data,
-                category: values.isDirectory == true ? .folder : category(for: item)
-            )
-
-            let sizeBytes: Int64
-            if values.isDirectory == true {
-                sizeBytes = try sizeOfDirectory(item, visitedCacheURLs: &visitedCacheURLs)
-            } else if values.isRegularFile == true {
-                sizeBytes = try sizeOfFile(item, visitedCacheURLs: &visitedCacheURLs)
-            } else {
-                continue
+            do {
+                try scanItem(item, result: &result, visitedCacheURLs: &visitedCacheURLs)
+            } catch where Self.isMissingItem(error) {
+                // The entry may have moved since Downloads was listed.
             }
-
-            result.append(downloadsItem, sizeBytes: sizeBytes)
         }
 
         sizeCache = sizeCache.filter { visitedCacheURLs.contains($0.key) }
         return result
     }
 
-    private func sizeOfFile(_ url: URL, visitedCacheURLs: inout Set<URL>) throws -> Int64 {
-        visitedCacheURLs.insert(url)
+    private func scanItem(
+        _ url: URL,
+        result: inout DownloadsScanResult,
+        visitedCacheURLs: inout Set<URL>
+    ) throws {
+        let values = try readResourceValues(url, [.isDirectoryKey, .isRegularFileKey, .fileResourceIdentifierKey])
+        let sizeBytes: Int64
+        if values.isDirectory == true {
+            guard let directorySize = try sizeOfDirectory(url, visitedCacheURLs: &visitedCacheURLs) else {
+                return
+            }
+            sizeBytes = directorySize
+        } else if values.isRegularFile == true {
+            sizeBytes = try sizeOfFile(url, visitedCacheURLs: &visitedCacheURLs)
+        } else {
+            return
+        }
 
-        let values = try url.resourceValues(forKeys: Set(Self.cacheKeys))
+        let item = DownloadsItem(
+            url: url,
+            fileResourceIdentifier: values.fileResourceIdentifier as? Data,
+            category: values.isDirectory == true ? .folder : category(for: url)
+        )
+        result.append(item, sizeBytes: sizeBytes)
+    }
+
+    private static func isMissingItem(_ error: Error) -> Bool {
+        switch error {
+        case let error as CocoaError:
+            error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
+        case let error as POSIXError:
+            error.code == .ENOENT
+        default:
+            false
+        }
+    }
+
+    private func sizeOfFile(_ url: URL, visitedCacheURLs: inout Set<URL>) throws -> Int64 {
+        // Directory listing can prefetch sizes that outlive a removed file.
+        let freshURL = URL(fileURLWithPath: url.path, isDirectory: false)
+        let values = try readResourceValues(freshURL, Set(Self.cacheKeys))
+        visitedCacheURLs.insert(url)
 
         if let cachedSize = sizeCache[url], cachedSize.matches(values: values) {
             return cachedSize.sizeBytes
@@ -118,19 +168,24 @@ actor Sweeper: DownloadsSweeping {
         return sizeBytes
     }
 
-    private func sizeOfDirectory(_ url: URL, visitedCacheURLs: inout Set<URL>) throws -> Int64 {
-        visitedCacheURLs.insert(url)
-
+    private func sizeOfDirectory(_ url: URL, visitedCacheURLs: inout Set<URL>) throws -> Int64? {
+        let identity = try directoryIdentity(at: url)
         var enumerationError: Error?
         guard let enumerator = fileManager.enumerator(
             at: url,
             includingPropertiesForKeys: Self.cacheKeys,
             options: [],
-            errorHandler: { _, error in
+            errorHandler: { failedURL, error in
+                if failedURL.standardizedFileURL.path != url.standardizedFileURL.path,
+                   Self.isMissingItem(error) {
+                    return true
+                }
                 enumerationError = error
                 return false
             }
         ) else {
+            // Surface a specific filesystem error if the directory vanished.
+            _ = try directoryIdentity(at: url)
             throw CocoaError(.fileReadUnknown)
         }
 
@@ -141,19 +196,23 @@ actor Sweeper: DownloadsSweeping {
                 return sizeBytes
             }
 
-            let values = try item.resourceValues(forKeys: [.isRegularFileKey])
-
-            guard values.isRegularFile == true else {
-                continue
+            do {
+                let values = try readResourceValues(item, [.isRegularFileKey])
+                if values.isRegularFile == true {
+                    sizeBytes += try sizeOfFile(item, visitedCacheURLs: &visitedCacheURLs)
+                }
+            } catch where Self.isMissingItem(error) {
+                // Continue sizing the remaining contents.
             }
-
-            sizeBytes += try sizeOfFile(item, visitedCacheURLs: &visitedCacheURLs)
         }
 
         if let enumerationError {
             throw enumerationError
         }
 
+        guard try directoryIdentity(at: url) == identity else {
+            return nil
+        }
         return sizeBytes
     }
 
