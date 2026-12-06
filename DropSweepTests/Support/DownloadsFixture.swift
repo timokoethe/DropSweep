@@ -41,9 +41,14 @@ nonisolated final class DownloadsFixture: Sendable {
         return url
     }
 
-    func makeSweeper(failingNames: Set<String> = []) -> Sweeper {
+    func makeSweeper(
+        failingNames: Set<String> = [],
+        readResourceValues: @escaping @Sendable (URL, Set<URLResourceKey>) throws -> URLResourceValues = {
+            try $0.resourceValues(forKeys: $1)
+        }
+    ) -> Sweeper {
         let trash = trash
-        return Sweeper(downloadsURL: downloads) { url in
+        return Sweeper(downloadsURL: downloads, readResourceValues: readResourceValues) { url in
             if failingNames.contains(url.lastPathComponent) {
                 throw CocoaError(.fileWriteNoPermission)
             }
